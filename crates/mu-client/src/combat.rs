@@ -1302,7 +1302,7 @@ fn play(p: &mut Player, a: usize) {
 }
 
 /// `SetAction(o, a)` on the hero: an action already playing keeps its frame.
-fn set_action(p: &mut Player, a: usize) {
+pub(crate) fn set_action(p: &mut Player, a: usize) {
     if p.action != a || p.casting.is_none() {
         play(p, a);
     }

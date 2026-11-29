@@ -101,6 +101,9 @@ pub struct RemotePlayer {
     pub(crate) skill_count: u8,
     /// `c->Run` (`character::walk_step`).
     run: f32,
+    /// A `PlaySpeed` a skill set for the current action (Fire Slash's faster wheel), until the
+    /// action changes: (action, frames per tick).
+    play_speed: Option<(usize, f32)>,
 }
 
 impl RemotePlayer {
@@ -127,7 +130,13 @@ impl RemotePlayer {
     pub fn set_action(&mut self, a: usize) {
         self.action = a;
         self.frame = 0.0;
+        self.play_speed = None;
         self.path.clear();
+    }
+
+    /// A new `PlaySpeed` (frames per tick) for the action it is playing (fx `ActorChange::PlaySpeed`).
+    pub fn set_play_speed(&mut self, s: f32) {
+        self.play_speed = Some((self.action, s));
     }
 
     /// `SetAction` as the original does it: an action already playing keeps its frame.
@@ -247,6 +256,7 @@ fn apply(
                         fade: Default::default(),
                         skill_count: 0,
                         run: 0.0,
+                        play_speed: None,
                     };
                     // `case 1: CreateTeleportEnd(o)` (MuMain WSclient.cpp:2804-2809): it just teleported.
                     if look.pose == 1 {
@@ -510,7 +520,8 @@ pub(crate) fn animate(
         use crate::fx::tables::ids::PLAYER_SKILL_HELL_BEGIN;
         let nova_charge = r.action == PLAYER_SKILL_HELL_BEGIN as usize;
         // `CharacterAnimation` halves the Nova charge (MuMain ZzzCharacter.cpp:2483-2486).
-        let speed = crate::character::play_speed_for(r.class, r.action) * if nova_charge { 0.5 } else { 1.0 };
+        let set = r.play_speed.filter(|&(a, _)| a == r.action).map(|(_, s)| s);
+        let speed = set.unwrap_or_else(|| crate::character::play_speed_for(r.class, r.action)) * if nova_charge { 0.5 } else { 1.0 };
         r.frame += speed * crate::fx::sim::TICKS_PER_SECOND * time.delta_secs();
         // An emote ends: standing (`PlayerStopAnimationSetting`). Same for an action `player.bmd`
         // lacks (any number from the server).

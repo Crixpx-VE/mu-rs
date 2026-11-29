@@ -20,6 +20,7 @@ const FIREBALL: i32 = 4;
 const FLAME: i32 = 5;
 const SLOW: i32 = 7;
 const STORM: i32 = 8;
+const SOUL_BARRIER: i32 = 16;
 const EVIL: i32 = 9;
 const HELL: i32 = 10;
 const POWERWAVE: i32 = 11;
@@ -51,7 +52,7 @@ fn up(base: i32) -> std::ops::RangeInclusive<i32> {
 pub fn register(r: &mut Registry) {
     let k = SkillKind { stage: Some(stage), finish: Some(finish) };
     let mut all = vec![POISON, METEO, THUNDER, FIREBALL, FLAME, SLOW, STORM, EVIL, HELL, POWERWAVE, FLASH, BLAST, INFERNO, ENERGYBALL];
-    all.extend([HEALING, DEFENSE, ATTACK, BLAST_POISON, BLAST_FREEZE]);
+    all.extend([SOUL_BARRIER, HEALING, DEFENSE, ATTACK, BLAST_POISON, BLAST_FREEZE]);
     for b in [HELL_FIRE_UP, EVIL_SPIRIT_UP, ICE_UP, HEAL_UP, DEF_POWER_UP, ATT_POWER_UP, BLAST_UP, EVIL_SPIRIT_UP_M] {
         all.extend(up(b));
     }
@@ -246,6 +247,18 @@ fn finish(c: &mut Cast, ctx: &mut Ctx) {
         }
         _ if s == ATTACK || up(ATT_POWER_UP).contains(&s) => {
             ctx.create_effect(BITMAP_MAGIC + 1, to.position, to.angle, to.light, 3, target, -1, 0, 0, 0.0);
+        }
+        // MuMain ZzzCharacter.cpp:4971-4990: five spears circling the target (the Phoenix Shield
+        // monster only gets the buff). TODO(original): skipped on a target with `eBuff_Cloaking`,
+        // and the `eBuff_WizDefense` buff itself.
+        SOUL_BARRIER => {
+            if o.ty != MODEL_DARK_PHEONIX_SHIELD {
+                ctx.play_sound("SOUND_SOULBARRIER");
+                ctx.delete_old_joint(MODEL_SPEARSKILL, target, 0);
+                for _ in 0..5 {
+                    ctx.create_joint(MODEL_SPEARSKILL, to.position, to.position, to.angle, 0, target, 20.0);
+                }
+            }
         }
         SLOW => {
             ctx.create_effect(MODEL_ICE, to.position, o.angle, light, 0, None, -1, 0, 0, 0.0);

@@ -730,6 +730,11 @@ pub enum ActorChange {
     Spin,
     /// `SetPlayerStop(c)`: back to the standing action.
     Stop,
+    /// `SetAction(o, action)` on a player (MuMain ZzzAI.cpp:333-350): an action already playing
+    /// keeps its frame, another one starts from frame 0.
+    SetAction(usize),
+    /// A new `PlaySpeed` (frames per tick) for the action the player is playing, until it ends.
+    PlaySpeed(f32),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -770,6 +775,9 @@ pub enum Delete {
     EffectId(u32),
     /// `DeleteJoint(Type, Target, SubType)` (`sub_type` -1 = any subtype, `target` `None` = any).
     Joint { ty: i32, target: Option<Target>, sub_type: i32 },
+    /// `DeleteJoint` followed by `CreateJoint` of the same kind: deletions are applied after the
+    /// tick's spawns, so this one only hits the joints alive before them.
+    OldJoint { ty: i32, target: Option<Target>, sub_type: i32 },
     /// `DeleteParticle(Type)`: the first live particle of that type.
     Particle(i32),
 }
@@ -1209,6 +1217,12 @@ impl Ctx<'_> {
     /// `DeleteJoint(Type, Target, SubType)` (`sub_type` -1 = any). Applied at the end of the tick.
     pub fn delete_joint(&mut self, ty: i32, target: Option<Target>, sub_type: i32) {
         self.deletes.push(Delete::Joint { ty, target, sub_type });
+    }
+
+    /// `DeleteJoint(Type, Target, SubType)` right before creating that kind again: see
+    /// [`Delete::OldJoint`].
+    pub fn delete_old_joint(&mut self, ty: i32, target: Option<Target>, sub_type: i32) {
+        self.deletes.push(Delete::OldJoint { ty, target, sub_type });
     }
 
     /// `DeleteParticle(Type)`: the first live particle of that type. Applied at the end of the tick.

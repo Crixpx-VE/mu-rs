@@ -321,6 +321,7 @@ pub fn step(
     for sp in pending {
         ctx.spawn(sp);
     }
+    let joints_before = joints.len();
     for sp in std::mem::take(ctx.spawns) {
         match sp {
             Spawn::Particle(p) if particles.len() < MAX_PARTICLES => particles.push(p),
@@ -350,6 +351,12 @@ pub fn step(
             Delete::Joint { ty, target, sub_type } => {
                 let hit = |j: &Joint| j.ty == ty && (target.is_none() || j.target == target) && (sub_type == -1 || j.sub_type == sub_type);
                 for j in joints.iter_mut().filter(|j| hit(j)) {
+                    j.live = false;
+                }
+            }
+            Delete::OldJoint { ty, target, sub_type } => {
+                let hit = |j: &Joint| j.ty == ty && (target.is_none() || j.target == target) && (sub_type == -1 || j.sub_type == sub_type);
+                for j in joints[..joints_before].iter_mut().filter(|j| hit(j)) {
                     j.live = false;
                 }
             }

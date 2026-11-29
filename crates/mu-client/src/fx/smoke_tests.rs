@@ -248,6 +248,73 @@ fn nova_charge_lights_the_bones() {
     assert_eq!(count(&world), (20 * 3, 3));
 }
 
+/// Fire Slash (MuMain ZzzCharacter.cpp:2778-2813): from frame 3 of the wheel the caster gets
+/// `BITMAP_SWORD_FORCE`, whose first tick leaves the `BITMAP_JOINT_FORCE` arc with its tails.
+#[test]
+fn fire_slash_leaves_the_sword_trail() {
+    use crate::fx::tables::ids::PLAYER_ATTACK_SKILL_WHEEL;
+    let wheel = PLAYER_ATTACK_SKILL_WHEEL as usize;
+    let registry = registry();
+    let (mut actors, hero) = actors();
+    let mut lights = TerrainLights::default();
+    let mut world = FxWorld::default();
+    world.casts.push(Cast::new(hero, AT_SKILL_FIRE_SLASH, None, Vec3::ZERO));
+    // The wheel already ended when the server's answer came: standing, past frame 3.
+    let a = actors.map.get_mut(&hero).unwrap();
+    a.action = 0;
+    a.frame = 5.0;
+    let (mut most_tails, mut fast) = (0, false);
+    for t in 0..40 {
+        sim::step(&mut world, &registry, &actors, None, &mut lights, t as f32 * 40.0, 0);
+        // `apply_actor_requests`: the wheel starts again from frame 0 and plays at 0.24 (no attack
+        // speed) until the slash makes it faster.
+        let a = actors.map.get_mut(&hero).unwrap();
+        for r in std::mem::take(&mut world.actor_requests) {
+            match r.change {
+                ActorChange::SetAction(n) if a.action != n => {
+                    a.action = n;
+                    a.frame = 0.0;
+                }
+                ActorChange::PlaySpeed(s) => {
+                    assert!(s >= 0.54, "wheel speed {s}");
+                    fast = true;
+                }
+                _ => {}
+            }
+        }
+        if a.action == wheel {
+            a.frame += 0.24;
+        }
+        for j in world.joints.iter().filter(|j| j.ty == BITMAP_JOINT_FORCE) {
+            most_tails = most_tails.max(j.tails.len());
+        }
+    }
+    assert_eq!(actors.map[&hero].action, wheel);
+    assert!(fast, "the wheel was not sped up");
+    assert!(most_tails > 8, "the trail got {most_tails} tails");
+}
+
+/// Soul Barrier (MuMain ZzzCharacter.cpp:4971-4990): five spears around the target, and a second
+/// cast replaces them instead of adding five more.
+#[test]
+fn soul_barrier_spears_replace_the_old_ones() {
+    let registry = registry();
+    let (mut actors, hero) = actors();
+    let a = actors.map.get_mut(&hero).unwrap();
+    a.action = crate::fx::tables::ids::PLAYER_SKILL_HAND1 as usize;
+    a.frame = 6.0;
+    let mut lights = TerrainLights::default();
+    let mut world = FxWorld::default();
+    let spears = |world: &FxWorld| world.joints.iter().filter(|j| j.live && j.ty == MODEL_SPEARSKILL && j.sub_type == 0).count();
+    for cast in 0..2 {
+        world.casts.push(Cast::new(hero, 16, Some(Target::Actor(hero)), Vec3::ZERO));
+        for t in 0..16 {
+            sim::step(&mut world, &registry, &actors, None, &mut lights, (cast * 16 + t) as f32 * 40.0, 0);
+        }
+        assert_eq!(spears(&world), 5, "after cast {cast}");
+    }
+}
+
 /// `AttackCharacterRange` (MuMain ZzzEffect.cpp:118-121): stubbed, the client never reports hits,
 /// not even with a monster right there.
 #[test]

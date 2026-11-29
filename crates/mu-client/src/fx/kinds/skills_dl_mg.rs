@@ -12,7 +12,7 @@
 //! TODO(original): `o->PKKey = getTargetCharacterKey(...)` (-1 here, as in the other skill files);
 //! the left-hand weapon of Critical Damage / Brand of Skill (`c->Weapon[1]`, not in `Actor`);
 //! the buffs these skills register or remove (`g_CharacterRegisterBuff`, `UnRegisterBuffList`);
-//! Fire Slash's Skull on the target and its `PlaySpeed` change (only with `SkillSuccess`);
+//! Fire Slash's Skull on the target (only with `SkillSuccess`);
 //! Invisibility's `DeleteJoint(MODEL_SPEARSKILL, to, 4 / 9)`.
 
 use bevy::math::Vec3;
@@ -202,15 +202,29 @@ fn attack_stage(c: &mut Cast, o: &Actor, ctx: &mut Ctx) {
         // 2778-2813.
         AT_SKILL_FIRE_SLASH | AT_SKILL_FIRE_SLASH_STR => {
             if player {
+                // `SetAction(o, PLAYER_ATTACK_SKILL_WHEEL)` every tick: a caster whose wheel already
+                // ended (the server's answer came late, or a high attack speed) spins again, so frame 3
+                // and the slash always come. The change is applied after the tick; until then the
+                // frame is the one `SetAction` gives a new action (0).
+                let wheel = o.action as i32 == PLAYER_ATTACK_SKILL_WHEEL;
+                if !wheel {
+                    ctx.change_actor(c.owner, ActorChange::SetAction(PLAYER_ATTACK_SKILL_WHEEL as usize));
+                }
+                let frame = if wheel { o.frame } else { 0.0 };
                 if check_attack_time(c, 1) || check_attack_time(c, 2) {
                     ctx.create_effect(BITMAP_GATHERING, o.position, o.angle, o.light, 1, owner, -1, 0, 0, 0.0);
                     set_last_attack_effect_time(c);
                 }
-                if o.frame >= 3.0 && ctx.rand_fps_check(1) {
+                if frame >= 3.0 && ctx.rand_fps_check(1) {
                     ctx.play_sound("SOUND_SKILL_SWORD3");
                     let sub = if c.skill == AT_SKILL_FIRE_SLASH_STR { 1 } else { 0 };
                     let hot_key = ctx.find_hot_key(c.skill);
                     ctx.create_effect(BITMAP_SWORD_FORCE, o.position, o.angle, o.light, sub, owner, -1, 0, hot_key, 0.0);
+                    // `Models[MODEL_PLAYER].Actions[PLAYER_ATTACK_SKILL_WHEEL].PlaySpeed = 0.54f +
+                    // AttackSpeed * 0.004f`: the rest of the wheel spins faster. The original changes
+                    // the shared table until the next `SetAttackSpeed`; here it lasts for this wheel.
+                    let speed = 0.54 + crate::combat::hero_speeds().0 as f32 * 0.004;
+                    ctx.change_actor(c.owner, ActorChange::PlaySpeed(speed));
                     c.attack_time = LIMIT_ATTACK_TIME;
                 }
             }

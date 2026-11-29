@@ -83,6 +83,7 @@ pub fn apply_actor_requests(
     mut world: ResMut<FxWorld>,
     mut monsters: Query<&mut crate::monsters::Monster>,
     mut heroes: Query<&mut crate::character::Player>,
+    mut remotes: Query<&mut crate::remote::RemotePlayer>,
 ) {
     use core::ActorChange;
     for r in std::mem::take(&mut world.actor_requests) {
@@ -100,6 +101,24 @@ pub fn apply_actor_requests(
                     p.casting = None;
                     p.action = p.stop;
                     p.frame = 0.0;
+                }
+            }
+            ActorChange::SetAction(a) => {
+                if let Ok(mut p) = heroes.get_mut(r.actor) {
+                    if !p.dead {
+                        crate::combat::set_action(&mut p, a);
+                    }
+                } else if let Ok(mut rp) = remotes.get_mut(r.actor) {
+                    rp.keep_or_set_action(a);
+                }
+            }
+            ActorChange::PlaySpeed(s) => {
+                if let Ok(mut p) = heroes.get_mut(r.actor) {
+                    if p.casting.is_some() {
+                        p.casting = Some(s * sim::TICKS_PER_SECOND);
+                    }
+                } else if let Ok(mut rp) = remotes.get_mut(r.actor) {
+                    rp.set_play_speed(s);
                 }
             }
         }
