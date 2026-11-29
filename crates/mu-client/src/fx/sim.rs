@@ -37,6 +37,8 @@ pub struct FxWorld {
     pub casts: Vec<Cast>,
     /// Weapon trails.
     pub blurs: Vec<Blur>,
+    /// Effect trails (`g_objectBlurs`).
+    pub object_blurs: Vec<ObjectBlur>,
     /// Map objects with effect code (registered by `objects.rs`).
     pub map_objects: Vec<MapObject>,
     /// Sounds requested during the ticks (`PlayBuffer`); played by `sound.rs`.
@@ -185,6 +187,7 @@ pub fn step(
         earthquake,
         casts,
         blurs: world_blurs,
+        object_blurs,
         map_objects,
         ticks,
         sounds,
@@ -217,6 +220,7 @@ pub fn step(
         packet_serial,
         hero_current_skill: *hero_current_skill,
         actor_requests,
+        object_blurs,
         free,
         depth: 0,
     };
@@ -265,6 +269,11 @@ pub fn step(
         b.age();
     }
     world_blurs.retain(|b| b.live);
+    // Effect trails (`MoveObjectBlurs`, called by `MoveBlurs`).
+    for b in ctx.object_blurs.iter_mut() {
+        b.age();
+    }
+    ctx.object_blurs.retain(|b| b.live);
 
     // Effects (`MoveEffect`): the kind's own logic, then `LifeTime -= 1`.
     for e in effects.iter_mut() {

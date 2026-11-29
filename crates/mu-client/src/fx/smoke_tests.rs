@@ -153,7 +153,7 @@ fn with_ctx<R>(actors: &Actors, f: impl FnOnce(&mut Ctx) -> R) -> R {
     let mut lights = TerrainLights::default();
     let (mut spawns, mut deletes) = (Vec::new(), Vec::new());
     let positions = std::collections::HashMap::new();
-    let FxWorld { rng, sprites, earthquake, next_effect_id, sounds, models, packet_serial, actor_requests, .. } = &mut world;
+    let FxWorld { rng, sprites, earthquake, next_effect_id, sounds, models, packet_serial, actor_requests, object_blurs, .. } = &mut world;
     let mut ctx = Ctx {
         rng,
         world_time: 0.0,
@@ -176,6 +176,7 @@ fn with_ctx<R>(actors: &Actors, f: impl FnOnce(&mut Ctx) -> R) -> R {
         packet_serial,
         hero_current_skill: 0,
         actor_requests,
+        object_blurs,
         free: [10, 10, 10],
         depth: 0,
     };
@@ -313,6 +314,57 @@ fn soul_barrier_spears_replace_the_old_ones() {
         }
         assert_eq!(spears(&world), 5, "after cast {cast}");
     }
+}
+
+/// `CreateObjectBlur` / `MoveObjectBlurs` (MuMain ZzzEffectBlurSpark.cpp:288-364): one trail per
+/// owner and subtype; each tick drops the two oldest points and doubles the newest; it dies 30 ticks
+/// after it started however many points it gets.
+#[test]
+fn object_blurs_like_the_original() {
+    let (actors, _) = actors();
+    let mut blurs = with_ctx(&actors, |c| {
+        for i in 0..5 {
+            c.create_object_blur(7, Vec3::splat(i as f32), Vec3::ZERO, Vec3::ONE, 2, false, 1);
+            c.create_object_blur(7, Vec3::splat(i as f32), Vec3::ZERO, Vec3::ONE, 5, false, 3);
+        }
+        c.object_blurs.clone()
+    });
+    assert_eq!(blurs.len(), 2);
+    assert_eq!(blurs[0].p1.len(), 5);
+    assert_eq!(blurs[0].p1[0], Vec3::splat(4.0));
+    assert_eq!(blurs[1].texture(), BITMAP_LAVA);
+    let b = &mut blurs[0];
+    b.age();
+    assert_eq!(b.p1, vec![Vec3::splat(4.0), Vec3::splat(4.0), Vec3::splat(3.0), Vec3::splat(2.0)]);
+    for _ in 1..30 {
+        b.add_sample(Vec3::ONE, Vec3::ZERO);
+        b.age();
+    }
+    assert!(!b.live, "still alive after 30 ticks");
+}
+
+/// Flame Strike's three trails (MuMain MoveHandlers.cpp:7867-7894) with the real `FlameStrike.bmd`.
+/// Needs the game data: set `MU_DATA` to the client's `Data` folder (skipped otherwise).
+#[test]
+fn flame_strike_leaves_its_trails() {
+    let Some(data) = std::env::var_os("MU_DATA") else { return };
+    use crate::fx::tables::ids::PLAYER_SKILL_FLAMESTRIKE;
+    let registry = registry();
+    let (mut actors, hero) = actors();
+    let mut lights = TerrainLights::default();
+    let mut world = FxWorld { models: super::model_data::ModelData::new(data.into()), ..Default::default() };
+    let a = actors.map.get_mut(&hero).unwrap();
+    a.action = PLAYER_SKILL_FLAMESTRIKE as usize;
+    world.pending.push(Spawn::Effect(Effect::new(1, MODEL_EFFECT_FLAME_STRIKE, a.position, a.angle, Vec3::ONE, 0, Some(Target::Actor(hero)), -1, 0, 0, 1.0)));
+    let mut most = (0, 0);
+    for t in 0..30 {
+        actors.map.get_mut(&hero).unwrap().frame = t as f32 * 0.69;
+        sim::step(&mut world, &registry, &actors, None, &mut lights, t as f32 * 40.0, 0);
+        most.0 = most.0.max(world.object_blurs.len());
+        most.1 = most.1.max(world.object_blurs.iter().map(|b| b.p1.len()).max().unwrap_or(0));
+    }
+    assert_eq!(most.0, 3, "trails");
+    assert!(most.1 > 50, "points {}", most.1);
 }
 
 /// `AttackCharacterRange` (MuMain ZzzEffect.cpp:118-121): stubbed, the client never reports hits,

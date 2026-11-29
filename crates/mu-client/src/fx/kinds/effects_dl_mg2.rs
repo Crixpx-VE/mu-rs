@@ -817,38 +817,95 @@ fn flame_strike_create(e: &mut Effect, ctx: &mut Ctx) {
     }
 }
 
-/// ZzzEffect.cpp:15308.
-/// TODO(original): `EffectDestructor` (ZzzEffect.cpp:235) removes this effect's object blurs 1-3
-/// (`RemoveObjectBlurs`) when it dies; there is no object blur system.
+/// Where the flame model hangs: the owner's bone 33 (`RotationPosition(BoneTransform[33])` as the
+/// parent matrix) turned by the owner's angle. A model-space point `p` of the flame lands on
+/// `origin + rot · (p · scale)`.
+fn flame_strike_frame(owner: &Actor, scale: f32) -> Option<(Mat3, Vec3)> {
+    let bone = owner.bones.get(33)?;
+    let bone_rot = Mat3::from_cols(
+        Vec3::new(bone[0][0], bone[1][0], bone[2][0]),
+        Vec3::new(bone[0][1], bone[1][1], bone[2][1]),
+        Vec3::new(bone[0][2], bone[1][2], bone[2][2]),
+    );
+    let bone_t = Vec3::new(bone[0][3], bone[1][3], bone[2][3]);
+    let rot = angle_matrix(owner.angle) * bone_rot;
+    Some((rot, owner.position + rotate(owner.angle, bone_t * scale)))
+}
+
+/// `EffectDestructor` (MuMain ZzzEffect.cpp:162-170): its three trails go with it.
+fn flame_strike_destroy(e: &mut Effect, ctx: &mut Ctx) {
+    e.live = false;
+    for sub in 1..=3 {
+        ctx.remove_object_blurs(e.id, sub);
+    }
+}
+
+/// ZzzEffect.cpp:15308; MuMain MoveHandlers.cpp:7810-7899.
 fn flame_strike_step(e: &mut Effect, ctx: &mut Ctx) {
     let _ = luminosity(e, ctx);
     if e.sub_type == 0 {
-        let owner = ctx.actor(e.owner).map(|a| (a.frame, a.action));
+        let owner = ctx.actor(e.owner).cloned();
         match owner {
-            None => e.live = false,
-            Some(_) if e.life_time < 20.0 && e.alpha < 0.1 => e.live = false,
-            Some((owner_frame, owner_action)) => {
+            None => flame_strike_destroy(e, ctx),
+            Some(_) if e.life_time < 20.0 && e.alpha < 0.1 => flame_strike_destroy(e, ctx),
+            Some(owner) => {
                 if e.life_time < 20.0 {
                     e.alpha -= 0.1;
                 } else if e.alpha < 1.0 {
                     e.alpha += 0.1;
                 }
-                // Blur window: owner frames 5..=13.
+                // The trails, while the owner's frame is in 5..=13.
+                const START_FRAME: f32 = 5.0;
                 const END_FRAME: f32 = 13.0;
-                if owner_frame > END_FRAME || e.ai == 1 {
+                if owner.frame > END_FRAME || e.ai == 1 {
                     e.ai = 1;
-                } else if owner_action == PLAYER_SKILL_FLAMESTRIKE as usize {
-                    e.animation_frame = owner_frame;
-                    // TODO(original): 10 sub-steps between the previous and current frames of the
-                    // owner (bone 33 as parent) and of this model: while the owner's frame is in
-                    // 5..=13, CreateObjectBlur(o, bone 9, bone 6, (1,1,1), 2, false, m_iAnimation+1
-                    // and +2) and CreateObjectBlur(o, bone 8, bone 5, (1,1,1), 5, false,
-                    // m_iAnimation+3). There is no object blur system.
+                } else if owner.action == PLAYER_SKILL_FLAMESTRIKE as usize {
+                    e.animation_frame = owner.frame;
+                    flame_strike_trails(e, &owner, START_FRAME, END_FRAME, ctx);
                 }
             }
         }
     }
     move_tail(e, ctx);
+}
+
+/// The ten sub-steps of one tick (MoveHandlers.cpp:7859-7894): the owner's and this model's frames
+/// go from one `PlaySpeed` back up to now in tenths, and while the owner's is in the window each
+/// one adds `CreateObjectBlur(o, bone 9, bone 6, (1,1,1), 2, false, m_iAnimation + 1 and + 2)` and
+/// `CreateObjectBlur(o, bone 8, bone 5, (1,1,1), 5, false, m_iAnimation + 3)`.
+/// The owner's pose is only known now, so the points between the previous tick's and now are laid
+/// on the straight line between them (the original poses the owner at each sub-step).
+fn flame_strike_trails(e: &Effect, owner: &Actor, start: f32, end: f32, ctx: &mut Ctx) {
+    let Some((rot, origin)) = flame_strike_frame(owner, e.scale) else { return };
+    let Some(model) = ctx.model(e.ty) else { return };
+    if model.bones.len() <= 9 {
+        return;
+    }
+    let action = if e.current_action < model.actions.len() { e.current_action } else { 0 };
+    let bones = model.bone_matrices_at(action, e.animation_frame);
+    let at = |b: usize| origin + rot * (Vec3::from_array(mu_data::bmd::transform_point(&bones[b], [0.0; 3])) * e.scale);
+    let (b9, b6, b8, b5) = (at(9), at(6), at(8), at(5));
+    // `Owner->Actions[PLAYER_SKILL_FLAMESTRIKE].PlaySpeed`, the same table `Velocity` was read from.
+    let speed = e.velocity;
+    let key = e.user[0] as i32;
+    let light = Vec3::ONE;
+    let trails = [(key + 1, b9, b6, 2), (key + 2, b9, b6, 2), (key + 3, b8, b5, 5)];
+    for (sub, p1, p2, mapping) in trails {
+        let from = ctx.object_blur_head(e.id, sub);
+        for i in 0..10 {
+            let owner_frame = owner.frame - speed + speed / 10.0 * i as f32;
+            if owner_frame < start || owner_frame > end {
+                continue;
+            }
+            // Sub-step i of ten ends at (i + 1) / 10 of the way from the last point to now.
+            let t = (i + 1) as f32 / 10.0;
+            let (a, b) = match from {
+                Some((f1, f2)) => (f1.lerp(p1, t), f2.lerp(p2, t)),
+                None => (p1, p2),
+            };
+            ctx.create_object_blur(e.id, a, b, light, mapping, false, sub);
+        }
+    }
 }
 
 /// RenderEffects 18794: the model hangs from the owner's bone 33 (`RotationPosition` sets the
@@ -860,18 +917,10 @@ fn flame_strike_draw(e: &Effect, ctx: &DrawCtx, out: &mut DrawList) {
         return;
     }
     let Some(owner) = common::owner_actor(e.owner, ctx.actors) else { return };
-    let Some(bone) = owner.bones.get(33) else { return };
     // World transform = owner position + owner rotation · bone 33 · (Scale · local).
-    let bone_rot = Mat3::from_cols(
-        Vec3::new(bone[0][0], bone[1][0], bone[2][0]),
-        Vec3::new(bone[0][1], bone[1][1], bone[2][1]),
-        Vec3::new(bone[0][2], bone[1][2], bone[2][2]),
-    );
-    let bone_t = Vec3::new(bone[0][3], bone[1][3], bone[2][3]);
-    let rot = angle_matrix(owner.angle) * bone_rot;
+    let Some((rot, position)) = flame_strike_frame(owner, e.scale) else { return };
     let (z, y, x) = Quat::from_mat3(&rot).normalize().to_euler(EulerRot::ZYX);
     let angle = Vec3::new(x, y, z) * (180.0 / std::f32::consts::PI);
-    let position = owner.position + rotate(owner.angle, bone_t * e.scale);
 
     // `RenderMesh(0, RENDER_TEXTURE|RENDER_BRIGHT, Alpha, 0, Alpha, U, V, -1)`.
     let mut mesh0 = ModelDraw::new(MODEL_EFFECT_FLAME_STRIKE, position, angle, e.scale);

@@ -628,6 +628,69 @@ impl Blur {
     }
 }
 
+// --- Object trail (`ObjectBlur`, MuMain ZzzEffectBlurSpark.cpp:281-435) --------------------------------
+
+/// `MAX_OBJECT_BLUR_TAILS` (EffectBlurs.h:20).
+pub const MAX_OBJECT_BLUR_TAILS: usize = 600;
+/// `MAX_OBJECT_BLUR_LIFETIME` (ZzzEffectBlurSpark.cpp:45): "short" ones live 15.
+pub const MAX_OBJECT_BLUR_LIFETIME: i32 = 30;
+
+/// A trail that follows an effect (`CreateObjectBlur(o, ...)`): two point lists, [0] the newest.
+/// Its life counts from its creation: adding points does not extend it.
+#[derive(Clone)]
+pub struct ObjectBlur {
+    /// The effect it belongs to (`Owner`).
+    pub owner: u32,
+    /// `SubType`: one effect can have several trails.
+    pub sub_type: i32,
+    pub p1: Vec<Vec3>,
+    pub p2: Vec<Vec3>,
+    pub light: Vec3,
+    /// `Type`: texture `BITMAP_BLUR + n` (3 → `BLUR2`, 4 → `BLUR`, 5 → `LAVA`).
+    pub mapping: i32,
+    pub life: i32,
+    pub live: bool,
+}
+
+impl ObjectBlur {
+    /// `AddBlurSample` (ZzzEffectBlurSpark.cpp:106-129), called from ticks only, so no frame
+    /// replaces another's points.
+    pub fn add_sample(&mut self, p1: Vec3, p2: Vec3) {
+        self.p1.insert(0, p1);
+        self.p2.insert(0, p2);
+        self.p1.truncate(MAX_OBJECT_BLUR_TAILS - 1);
+        self.p2.truncate(MAX_OBJECT_BLUR_TAILS - 1);
+    }
+
+    /// `MoveObjectBlurs` (334-364): `Number -= 1`, then gone when its life ends, else the points
+    /// shift one place (the newest is doubled and the two oldest fall off).
+    pub fn age(&mut self) {
+        self.life -= 1;
+        self.p1.pop();
+        self.p2.pop();
+        if self.life <= 0 {
+            self.live = false;
+            return;
+        }
+        for v in [&mut self.p1, &mut self.p2] {
+            if let Some(&first) = v.first() {
+                v.insert(0, first);
+                v.pop();
+            }
+        }
+    }
+
+    /// Texture by `Type` (`RenderObjectBlurs`, 378-391).
+    pub fn texture(&self) -> i32 {
+        match self.mapping {
+            3 => BITMAP_BLUR2,
+            4 => BITMAP_BLUR,
+            5 => BITMAP_LAVA,
+            m => BITMAP_BLUR + m,
+        }
+    }
+}
+
 // --- Skills ----------------------------------------------------------------------------------------
 
 /// `g_iLimitAttackTime`: when `AttackTime` reaches this, the skill's final effect fires.
@@ -825,6 +888,8 @@ pub struct Ctx<'a> {
     pub hero_current_skill: i32,
     /// Changes to characters requested this tick (see [`ActorChange`]).
     pub actor_requests: &'a mut Vec<ActorRequest>,
+    /// The effects' trails (`g_objectBlurs`).
+    pub object_blurs: &'a mut Vec<ObjectBlur>,
     /// Free slots left this tick in `Particles[]`, `Joints[]` and `Effects[]` (the original creates
     /// nothing, and runs no creation code, when the pool is full).
     pub free: [usize; 3],
@@ -1191,6 +1256,38 @@ impl Ctx<'_> {
     /// `Models[ty].NumBones`.
     pub fn model_bone_count(&mut self, ty: i32) -> Option<usize> {
         Some(self.model(ty)?.bones.len())
+    }
+
+    /// `CreateObjectBlur(Owner, p1, p2, Light, Type, Short, SubType)` (ZzzEffectBlurSpark.cpp:288-332):
+    /// adds a point to the trail of effect `owner` with that subtype (any with `sub_type` 0), or
+    /// starts one. `MAX_OBJECT_BLURS` (1000) live at most.
+    pub fn create_object_blur(&mut self, owner: u32, p1: Vec3, p2: Vec3, light: Vec3, mapping: i32, short: bool, sub_type: i32) {
+        if let Some(b) = self.object_blurs.iter_mut().find(|b| b.live && b.owner == owner && (sub_type <= 0 || b.sub_type == sub_type)) {
+            b.mapping = mapping;
+            b.light = light;
+            b.add_sample(p1, p2);
+            return;
+        }
+        if self.object_blurs.len() >= 1000 {
+            return;
+        }
+        let life = if short { 15 } else { MAX_OBJECT_BLUR_LIFETIME };
+        let mut b = ObjectBlur { owner, sub_type, p1: Vec::new(), p2: Vec::new(), light, mapping, life, live: true };
+        b.add_sample(p1, p2);
+        self.object_blurs.push(b);
+    }
+
+    /// The newest point of an effect's trail (`P1[0]`, `P2[0]`), if it has one.
+    pub fn object_blur_head(&self, owner: u32, sub_type: i32) -> Option<(Vec3, Vec3)> {
+        let b = self.object_blurs.iter().find(|b| b.live && b.owner == owner && b.sub_type == sub_type)?;
+        Some((*b.p1.first()?, *b.p2.first()?))
+    }
+
+    /// `RemoveObjectBlurs(Owner, SubType)` (422-435): every trail of `owner` (of that subtype if > 0).
+    pub fn remove_object_blurs(&mut self, owner: u32, sub_type: i32) {
+        for b in self.object_blurs.iter_mut().filter(|b| b.owner == owner && (sub_type <= 0 || b.sub_type == sub_type)) {
+            b.live = false;
+        }
     }
 
     /// `CreateSprite(Type, Position, Scale, Light, Owner, Rotation, SubType)`: lasts this tick.

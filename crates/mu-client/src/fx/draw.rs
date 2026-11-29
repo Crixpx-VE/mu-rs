@@ -105,6 +105,28 @@ pub fn collect(
         }
     }
 
+    // Effect trails (`RenderObjectBlurs`, MuMain ZzzEffectBlurSpark.cpp:366-420): the same quads,
+    // always additive. TODO(original): subtypes 113/114 skip segments longer than 300.
+    for b in &world.object_blurs {
+        let n = b.p1.len();
+        if n < 2 {
+            continue;
+        }
+        let tex = b.texture();
+        for j in 0..n - 1 {
+            let (l1, l2) = ((n - j) as f32 / n as f32, (n - j - 1) as f32 / n as f32);
+            let (u1, u2) = (j as f32 / n as f32, (j + 1) as f32 / n as f32);
+            let l = b.light * (l1 + l2) * 0.5;
+            out.quads.push(QuadDraw {
+                texture: tex,
+                corners: [b.p1[j], b.p2[j], b.p2[j + 1], b.p1[j + 1]],
+                uv: [[u1, 1.0], [u1, 0.0], [u2, 0.0], [u2, 1.0]],
+                color: [l.x, l.y, l.z, 1.0],
+                blend: Blend::Glow,
+            });
+        }
+    }
+
     for e in &world.effects {
         let mut q = e.clone();
         q.position = e.prev_position.lerp(e.position, a);
